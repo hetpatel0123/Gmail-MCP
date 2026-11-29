@@ -5,12 +5,32 @@ from email.mime.multipart import MIMEMultipart
 from googleapiclient.discovery import build
 
 def get_service(creds):
-    return build("gmail", "v1", credentials=creds)
+    return build("gmail", "v1", credentials=creds, cache_discovery=False)
 
-def search_messages(creds, query, max_results=10):
+def get_profile_email(creds):
     service = get_service(creds)
-    results = service.users().messages().list(userId="me", q=query, maxResults=max_results).execute()
-    messages = results.get("messages", [])
+    profile = service.users().getProfile(userId="me").execute()
+    return profile.get("emailAddress", "")
+
+def search_messages(creds, query, max_results=50):
+    service = get_service(creds)
+    max_results = max(1, min(int(max_results), 500))
+    messages = []
+    page_token = None
+
+    while len(messages) < max_results:
+        page_size = min(100, max_results - len(messages))
+        results = service.users().messages().list(
+            userId="me",
+            q=query,
+            maxResults=page_size,
+            pageToken=page_token,
+        ).execute()
+        messages.extend(results.get("messages", []))
+        page_token = results.get("nextPageToken")
+        if not page_token:
+            break
+
     summaries = []
     for msg in messages:
         detail = service.users().messages().get(userId="me", id=msg["id"],
@@ -20,7 +40,7 @@ def search_messages(creds, query, max_results=10):
             "id": msg["id"], "thread_id": msg.get("threadId"),
             "subject": headers.get("Subject", "(no subject)"),
             "from": headers.get("From", ""), "to": headers.get("To", ""),
-            "date": headers.get("Date", ""), "snippet": detail.get("snippet", "")[:100]
+            "date": headers.get("Date", ""), "snippet": detail.get("snippet", "")[:300]
         })
     return summaries
 

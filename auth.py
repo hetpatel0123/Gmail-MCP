@@ -9,8 +9,12 @@ from google_auth_oauthlib.flow import InstalledAppFlow
 from dotenv import load_dotenv
 
 from db import save_tokens, get_tokens
+import gmail_client
 
-SCOPES = [
+READ_ONLY_SCOPES = [
+    "https://www.googleapis.com/auth/gmail.readonly",
+]
+WRITE_SCOPES = [
     "https://www.googleapis.com/auth/gmail.readonly",
     "https://www.googleapis.com/auth/gmail.send",
     "https://www.googleapis.com/auth/gmail.modify",
@@ -29,6 +33,11 @@ def _load_environment():
 
 _load_environment()
 
+def write_tools_enabled():
+    return os.environ.get("GMAIL_MCP_ENABLE_WRITE_TOOLS", "").lower() in {"1", "true", "yes"}
+
+def get_scopes():
+    return WRITE_SCOPES if write_tools_enabled() else READ_ONLY_SCOPES
 
 def get_oauth_config():
     client_id = os.environ.get("GOOGLE_CLIENT_ID")
@@ -61,11 +70,18 @@ def get_oauth_config():
 
 def authenticate_account(email):
     config = get_oauth_config()
-    flow = InstalledAppFlow.from_client_config(config, SCOPES)
+    scopes = get_scopes()
+    flow = InstalledAppFlow.from_client_config(config, scopes)
     creds = flow.run_local_server(port=0, prompt="consent",
         authorization_prompt_message=f"Please sign in with: {email}")
-    save_tokens(email, creds.token, creds.refresh_token, creds.expiry,
-        list(creds.scopes) if creds.scopes else SCOPES)
+    actual_email = gmail_client.get_profile_email(creds)
+    if actual_email.lower() != email.lower():
+        raise ValueError(
+            f"Signed in as {actual_email}, but expected {email}. "
+            "Please authenticate again with the correct Google account."
+        )
+    save_tokens(actual_email, creds.token, creds.refresh_token, creds.expiry,
+        list(creds.scopes) if creds.scopes else scopes)
     return creds
 
 def get_credentials(email):
@@ -79,10 +95,10 @@ def get_credentials(email):
         token_uri="https://oauth2.googleapis.com/token",
         client_id=config["installed"]["client_id"],
         client_secret=config["installed"]["client_secret"],
-        scopes=tokens["scopes"] or SCOPES
+        scopes=tokens["scopes"] or get_scopes()
     )
-    if creds.expired and creds.refresh_token:
+    if (creds.expired or not creds.valid) and creds.refresh_token:
         creds.refresh(Request())
         save_tokens(email, creds.token, creds.refresh_token, creds.expiry,
-            list(creds.scopes) if creds.scopes else SCOPES)
+            list(creds.scopes) if creds.scopes else get_scopes())
     return creds
